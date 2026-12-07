@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="マル優管理">
+<title>マル優管理</title>
+<style>
+:root{--bg:#f4f6f5;--card:#fff;--text:#1d2a26;--sub:#64736d;--line:#dce3e0;--accent:#176b52;--on:#fff;--warn:#b3401f}
+@media (prefers-color-scheme:dark){:root{--bg:#111715;--card:#1a2320;--text:#e7eeeb;--sub:#9aaba4;--line:#2d3a35;--accent:#5cc3a0;--on:#0d1a15;--warn:#ff9b78}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,sans-serif}
+main{max-width:560px;margin:auto;padding:16px 16px 48px}
+h1{font-size:20px;margin:8px 0 16px}
+h2{font-size:17px;margin:28px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:10px}
+.big{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+.sub{color:var(--sub);font-size:13px}
+.warn{color:var(--warn);font-size:14px;font-weight:600}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;background:var(--accent)}
+.bar i.over{background:var(--warn)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.item{border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+button,.btn{font:inherit;border:1px solid var(--accent);background:transparent;color:var(--accent);border-radius:8px;padding:8px 12px;cursor:pointer}
+button.primary{background:var(--accent);color:var(--on)}
+button.small{font-size:13px;padding:4px 10px;flex:none}
+button.danger{border-color:var(--warn);color:var(--warn)}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+label{display:block;font-size:13px;color:var(--sub);margin-top:10px}
+input,select{width:100%;font:inherit;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text)}
+.choice{display:flex;gap:8px}
+.choice label{flex:1;margin:0;position:relative}
+.choice input{position:absolute;opacity:0}
+.choice span{display:block;text-align:center;padding:12px;border:1px solid var(--accent);border-radius:8px;color:var(--accent);font-size:16px}
+.choice input:checked+span{background:var(--accent);color:var(--on)}
+.choice input:focus-visible+span{outline:2px solid var(--text)}
+.overlay{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
+.overlay[hidden]{display:none}
+.overlay .card{width:100%;max-width:400px;margin:0}
+.overlay p{margin:0}
+</style>
+</head>
+<body>
+<main>
+  <h1>マル優・マル特 元本管理</h1>
+  <div id="summary"></div>
+  <h2 id="formTitle">追加する</h2>
+  <form class="card" id="entry">
+    <div class="choice">
+      <label><input type="radio" name="kind" value="teiki" checked><span>定期預金</span></label>
+      <label><input type="radio" name="kind" value="kokusai"><span>国債</span></label>
+    </div>
+    <label>期間<select name="term" id="term"></select></label>
+    <label>金額（円）<input name="amount" type="number" inputmode="numeric" min="1" max="999999999" step="1" required></label>
+    <label>預入日・購入日<input name="date" type="date" required></label>
+    <div class="actions"><button class="primary" id="submit">追加</button>
+      <button type="button" id="cancel" hidden>キャンセル</button></div>
+  </form>
+  <h2>一覧</h2>
+  <div id="list"></div>
+
+  <h2>バックアップ・引き継ぎ</h2>
+  <div class="card">
+    <div class="sub" id="lastBackup"></div>
+    <div class="actions">
+      <button class="primary" id="backup">バックアップを保存</button>
+      <button id="restore">バックアップから復元</button>
+      <button id="csv">CSV出力</button>
+    </div>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+    <p class="sub">データはこの端末のブラウザ内にだけ保存され、GitHubには送られません。機種変更の前や、入力した後はバックアップを保存してください。</p>
+  </div>
+</main>
+<div class="overlay" id="ask" hidden>
+  <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="askText">
+    <p id="askText"></p>
+    <div class="actions"><button type="button" class="primary" id="askYes">OK</button>
+      <button type="button" id="askNo">キャンセル</button></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const KEY = 'maruyu-kanri:v2', BKEY = 'maruyu-kanri:lastBackup';
+const MAX = 3500000;
+const KINDS = {
+  teiki:   {name:'定期預金', frame:'マル優', terms:[1,2,3,6,12,24,36,48,60,84,120], first:1},
+  kokusai: {name:'国債', frame:'マル特', terms:[36,60,120], first:36, labels:{36:'固定3年', 60:'固定5年', 120:'変動10年'}}
+};
+const $ = id => document.getElementById(id);
+const form = $('entry');
+const yen = n => n.toLocaleString('ja-JP') + '円';
+const termName = m => m < 12 ? m + 'か月' : m / 12 + '年';
+// 国債は商品名で表示する
+const label = (kind, m) => (KINDS[kind].labels || {})[m] || termName(m);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,10); };
+const isDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+// 満期日 = 預入日 + 期間（同じ日がない月は月末）
+function maturity(date, months) {
+  const [y, m, d] = date.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m - 1 + months + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + months, Math.min(d, last))).toISOString().slice(0,10);
+}
+
+// 読み込んだデータは形式を確認してから使う
+function clean(d) {
+  if (!d || d.app !== 'maruyu-kanri' || d.version !== 2 || !Array.isArray(d.items)) throw new Error('このアプリのバックアップではありません');
+  const items = d.items.map(x => {
+    if (!Object.hasOwn(KINDS, x.kind) || !(KINDS[x.kind].terms.includes(x.term) || (x.kind === 'kokusai' && x.term === 24)) ||
+        !Number.isSafeInteger(x.amount) || x.amount < 0 || !isDate(x.date) || !/^[a-z0-9]+$/.test(x.id))
+      throw new Error('内容が不正です');
+    return {id:x.id, kind:x.kind, term:x.term, amount:x.amount, date:x.date};
+  });
+  return {app:'maruyu-kanri', version:2, items};
+}
+
+let data = {app:'maruyu-kanri', version:2, items:[]};
+let broken = false, editing = null;
+try {
+  const saved = localStorage.getItem(KEY);
+  if (saved) data = clean(JSON.parse(saved));
+} catch (e) { broken = true; }
+
+// 確認・お知らせの画面（標準の confirm / alert はブロックされることがある）
+function ask(text, yes = 'OK', noButton = true) {
+  return new Promise(done => {
+    $('askText').textContent = text;
+    $('askYes').textContent = yes;
+    $('askNo').hidden = !noButton;
+    $('ask').hidden = false;
+    const close = v => { $('ask').hidden = true; done(v); };
+    $('askYes').onclick = () => close(true);
+    $('askNo').onclick = () => close(false);
+    (noButton ? $('askNo') : $('askYes')).focus();
+  });
+}
+const tell = text => ask(text, 'OK', false);
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(data)); broken = false; }
+  catch (e) { tell('保存できませんでした。プライベートブラウズを解除し、バックアップを保存してください。'); }
+  render();
+}
+
+const total = (kind, except) => data.items.filter(x => x.kind === kind && x.id !== except).reduce((t, x) => t + x.amount, 0);
+
+function setTerms(kind, selected) {
+  const k = KINDS[kind];
+  $('term').innerHTML = k.terms.map(m => `<option value="${m}" ${m === (selected || k.first) ? 'selected' : ''}>${label(kind, m)}</option>`).join('');
+}
+
+function resetForm(kind = 'teiki') {
+  editing = null;
+  form.reset();
+  form.elements.kind.value = kind;
+  form.elements.date.value = today();
+  setTerms(kind);
+  $('formTitle').textContent = '追加する';
+  $('submit').textContent = '追加';
+  $('cancel').hidden = true;
+}
+
+function render() {
+  $('summary').innerHTML = (broken ? '<p class="warn">保存データを読み込めません。バックアップから復元してください。</p>' : '') +
+    Object.entries(KINDS).map(([kind, k]) => {
+      const t = total(kind);
+      return `<div class="card"><div class="sub">${k.frame}（${k.name}）の元本</div>
+        <div class="big">${yen(t)}</div>
+        <div class="bar"><i class="${t > MAX ? 'over' : ''}" style="width:${Math.min(100, t/MAX*100)}%"></i></div>
+        ${t > MAX ? `<div class="warn">上限350万円を${yen(t-MAX)}超えています</div>` : `<div class="sub">上限350万円まで あと${yen(MAX-t)}</div>`}</div>`;
+    }).join('');
+
+  $('list').innerHTML = [...data.items]
+    .sort((a, b) => maturity(a.date, a.term).localeCompare(maturity(b.date, b.term)))
+    .map(x => {
+      const end = maturity(x.date, x.term);
+      return `<div class="card row"><div>${KINDS[x.kind].name}・${label(x.kind, x.term)}<br><strong>${yen(x.amount)}</strong>
+        <div class="sub">預入 ${x.date}<br>満期 ${end}</div>
+        ${end <= today() ? '<div class="warn">満期到来（解約済みなら削除）</div>' : ''}</div>
+        <div class="actions"><button class="small" data-act="edit" data-id="${x.id}">編集</button>
+        <button class="small danger" data-act="delete" data-id="${x.id}">削除</button></div></div>`;
+    }).join('') || '<p class="sub">まだ登録がありません。</p>';
+
+  let last = '';
+  try { last = localStorage.getItem(BKEY) || ''; } catch (e) {}
+  $('lastBackup').textContent = '最後のバックアップ: ' + (last || 'まだありません');
+}
+
+form.addEventListener('change', e => { if (e.target.name === 'kind') setTerms(e.target.value); });
+form.onsubmit = async e => {
+  e.preventDefault();
+  const kind = form.elements.kind.value;
+  const next = {id: editing || uid(), kind, term:Number($('term').value), amount:Number(form.elements.amount.value), date:form.elements.date.value};
+  const over = total(kind, editing) + next.amount - MAX;
+  if (over > 0 && !await ask(`${KINDS[kind].frame}の上限350万円を${yen(over)}超えます。このまま記録しますか？`)) return;
+  const i = data.items.findIndex(x => x.id === editing);
+  if (i >= 0) data.items[i] = next; else data.items.push(next);
+  resetForm(kind);
+  save();
+};
+$('cancel').onclick = () => resetForm();
+$('list').onclick = async e => {
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const x = data.items.find(i => i.id === b.dataset.id);
+  if (b.dataset.act === 'delete') {
+    if (!await ask(`${KINDS[x.kind].name} ${yen(x.amount)} を削除しますか？`, '削除する')) return;
+    data.items = data.items.filter(i => i !== x);
+    if (editing === x.id) resetForm();
+    save();
+    return;
+  }
+  editing = x.id;
+  form.elements.kind.value = x.kind;
+  setTerms(x.kind, x.term);
+  form.elements.amount.value = x.amount;
+  form.elements.date.value = x.date;
+  $('formTitle').textContent = '編集する';
+  $('submit').textContent = '保存';
+  $('cancel').hidden = false;
+  $('formTitle').scrollIntoView({behavior:'smooth'});
+};
+
+function download(name, text, mime) {
+  const url = URL.createObjectURL(new Blob([text], {type:mime}));
+  const a = Object.assign(document.createElement('a'), {href:url, download:name});
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+$('backup').onclick = () => {
+  if (broken) return tell('読み込めないデータがあるため、バックアップできません。');
+  download(`maruyu-backup-${today()}.json`, JSON.stringify(data, null, 2), 'application/json');
+  try { localStorage.setItem(BKEY, today()); } catch (e) {}
+  render();
+};
+$('restore').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const next = clean(JSON.parse(await f.text()));
+    if (!await ask(`今のデータを、バックアップの内容（${next.items.length}件）に置き換えます。よろしいですか？`)) return;
+    data = next; resetForm(); save(); tell('復元しました');
+  } catch (err) { tell('復元できませんでした: ' + err.message); }
+};
+$('csv').onclick = () => {
+  // 先頭が = + - @ の文字は、表計算ソフトで数式にならないようにする
+  const cell = v => { let s = String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const rows = [['区分','種類','期間','金額','預入日','満期日']];
+  data.items.forEach(x => rows.push([KINDS[x.kind].frame, KINDS[x.kind].name, label(x.kind, x.term), x.amount, x.date, maturity(x.date, x.term)]));
+  download(`maruyu-${today()}.csv`, '\uFEFF' + rows.map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+};
+resetForm();
+render();
+</script>
+</body>
+</html>
